@@ -459,6 +459,23 @@ RSpec.describe Google::Apis::Core::HttpCommand do
     command.execute(client)
   end
 
+  %i[post put patch].each do |http_method|
+    it "should use a frozen empty string body for bodiless #{http_method.upcase} without form encoding" do
+      command = Google::Apis::Core::HttpCommand.new(http_method, 'https://www.googleapis.com/zoo/animals')
+      allow(command).to receive(:allow_form_encoding?).and_return(false)
+      command.prepare!
+      expect(command.body).to eq('')
+      expect(command.body).to be_frozen
+    end
+  end
+
+  it 'should use a frozen empty string body for bodiless PATCH by default' do
+    command = Google::Apis::Core::HttpCommand.new(:patch, 'https://www.googleapis.com/zoo/animals')
+    command.prepare!
+    expect(command.body).to eq('')
+    expect(command.body).to be_frozen
+  end
+
   it 'should prepend user query parameters from options and not remove initial query parameters' do
     stub_request(:get, 'https://www.googleapis.com/zoo/animals?a=1&a=2&a=3&b=false&foo=bar')
       .to_return(status: [200, ''])

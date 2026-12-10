@@ -121,6 +121,13 @@ RSpec.describe Google::Apis::Core::ApiCommand do
       command.execute(client)
       expect(a_request(:post, 'https://www.googleapis.com/zoo/animals?a=b').with(body: nil)).to have_been_made
     end
+
+    it 'should use a frozen empty string body when request_object is nil' do
+      command.request_object = nil
+      command.prepare!
+      expect(command.body).to eq('')
+      expect(command.body).to be_frozen
+    end
   end
 
   context('with a raw request body') do

@@ -183,7 +183,7 @@ module Google
             @form_encoded = false
           end
 
-          self.body = '' if self.body.nil? && %i[post put patch].include?(method)
+          self.body = ''.freeze if self.body.nil? && %i[post put patch].include?(method)
           if defined?(::Google::Apis::Core::CompositeIO) && body.is_a?(::Google::Apis::Core::CompositeIO)
             header['Content-Length'] ||= body.size.to_s
           end

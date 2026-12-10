@@ -81,6 +81,13 @@ RSpec.describe Google::Apis::Core::StorageUploadCommand do
     let(:file) { StringIO.new(+"Hello world") }
     include_examples 'should upload'
     include_examples 'should upload content'
+
+    it 'should send a frozen empty string body on initiation when no body is set' do
+      allow(client).to receive(:post).and_call_original
+      command.execute(client)
+      expect(client).to have_received(:post)
+        .with(anything, satisfy { |b| b == '' && b.frozen? }, kind_of(Hash))
+    end
   end
 
   context('with empty StringIO input') do
@@ -167,6 +174,16 @@ RSpec.describe Google::Apis::Core::StorageUploadCommand do
       command.execute(client)
       expect(a_request(:put, upload_url)
         .with(body: 'Hello world')).to have_been_made
+    end
+
+    it 'should send a frozen empty string body when checking resumable upload status' do
+      allow(client).to receive(:put).and_call_original
+      command.options.upload_chunk_size = 11
+      command.upload_id = upload_id
+      command.execute(client)
+      expect(client).to have_received(:put)
+        .with(anything, satisfy { |b| b == '' && b.frozen? },
+              hash_including('Content-Range' => 'bytes */33', 'Content-Length' => '0'))
     end
   end
 

@@ -68,7 +68,7 @@ module Google
           # Prevent the command from populating the body with form encoding, by
           # asserting that it already has a body. Form encoding is never used
           # by upload requests.
-          self.body = '' unless self.body
+          self.body = ''.freeze unless self.body
           super
           if streamable?(upload_source)
             self.upload_io = upload_source
@@ -230,7 +230,7 @@ module Google
           request_header[CONTENT_RANGE_HEADER] = "bytes */#{upload_io.size}"
           request_header[CONTENT_LENGTH_HEADER] = '0'
           # Initiating call
-          response = client.put(@upload_url, "", request_header)
+          response = client.put(@upload_url, ''.freeze, request_header)
           handle_resumable_upload_http_response_codes(response)
         end
 

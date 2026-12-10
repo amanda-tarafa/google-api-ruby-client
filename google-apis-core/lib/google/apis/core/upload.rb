@@ -142,7 +142,7 @@ module Google
           # Prevent the command from populating the body with form encoding, by
           # asserting that it already has a body. Form encoding is never used
           # by upload requests.
-          self.body = '' unless self.body
+          self.body = ''.freeze unless self.body
           super
         end
 
@@ -210,7 +210,7 @@ module Google
           apply_request_options(request_header)
           request_header[UPLOAD_COMMAND_HEADER] = QUERY_COMMAND
 
-          client.post(@upload_url, '', request_header)
+          client.post(@upload_url, ''.freeze, request_header)
         end
 
 

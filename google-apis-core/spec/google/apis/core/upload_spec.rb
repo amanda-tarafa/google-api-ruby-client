@@ -167,6 +167,14 @@ RSpec.describe Google::Apis::Core::ResumableUploadCommand do
         .with { |req| req.headers['X-Goog-Upload-Command'] == 'start' }).to have_been_made
     end
 
+    it 'should send a frozen empty string body on start when no body is set' do
+      allow(client).to receive(:run_request).and_call_original
+      command.execute(client)
+      expect(client).to have_received(:run_request)
+        .with(:post, anything, satisfy { |b| b == '' && b.frozen? },
+              hash_including('X-Goog-Upload-Command' => 'start'))
+    end
+
     it 'should send upload command' do
       command.execute(client)
       expect(a_request(:post, 'https://www.googleapis.com/zoo/animals')
@@ -230,6 +238,14 @@ RSpec.describe Google::Apis::Core::ResumableUploadCommand do
       command.execute(client)
       expect(a_request(:post, 'https://www.googleapis.com/zoo/animals')
         .with(body: 'world')).to have_been_made
+    end
+
+    it 'should send a frozen empty string body on query command' do
+      allow(client).to receive(:post).and_call_original
+      command.execute(client)
+      expect(client).to have_received(:post)
+        .with('https://www.googleapis.com/zoo/animals', satisfy { |b| b == '' && b.frozen? },
+              hash_including('X-Goog-Upload-Command' => 'query'))
     end
   end
 
