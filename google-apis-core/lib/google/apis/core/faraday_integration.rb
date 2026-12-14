@@ -21,13 +21,42 @@ module Google
   module Apis
     module Core
       # Customized version of the FollowRedirects middleware that does not
-      # trigger on 308 (resumable uploads) and validates redirect target URLs.
+      # trigger on 308 (resumable uploads), validates redirect target URLs,
+      # enforces RFC 9110 method and body rules, and restricts cross-origin
+      # redirects unless `allow_cross_origin: true` is passed.
+      #
+      # @example Allowing cross-origin bodyless GET/HEAD redirects
+      #   faraday.response :follow_redirects_google_apis_core,
+      #                    limit: 5, allow_cross_origin: true
       class FollowRedirectsMiddleware < Faraday::FollowRedirects::Middleware
         ALLOWED_SCHEMES = %w[http https].freeze
         private_constant :ALLOWED_SCHEMES
 
         INVALID_LOCATION_PATTERN = /\A[[:space:]]|[[:space:]]\z|[[:cntrl:]]/.freeze
         private_constant :INVALID_LOCATION_PATTERN
+
+        CROSS_ORIGIN_ALLOWED_METHODS = %i[get head].freeze
+        private_constant :CROSS_ORIGIN_ALLOWED_METHODS
+
+        LEGACY_REDIRECT_ALLOWED_METHODS = %i[get head post].freeze
+        private_constant :LEGACY_REDIRECT_ALLOWED_METHODS
+
+        ENTITY_FRAMING_HEADERS = %w[
+          content-length
+          content-type
+          transfer-encoding
+          x-http-method-override
+        ].freeze
+        private_constant :ENTITY_FRAMING_HEADERS
+
+        CONDITIONAL_HEADERS = %w[
+          if-match
+          if-none-match
+          if-modified-since
+          if-unmodified-since
+          if-range
+        ].freeze
+        private_constant :CONDITIONAL_HEADERS
 
         def follow_redirect?(env, response)
           super && response.status != 308 && allowed_redirect_target?(env, response)
@@ -36,13 +65,147 @@ module Google
         private
 
         def update_env(env, request_body, response)
-          new_env = super
+          from_url = env[:url]
+          original_method = env[:method]
+          previously_crossed = crossed_origin?(env)
+
+          copied_env = env.is_a?(Faraday::Env) ? Faraday::Env.from(env) : env
+          new_env = super(copied_env, request_body, response)
           normalize_scheme!(new_env[:url])
+
+          crossed_origin = previously_crossed || !same_origin?(from_url, new_env[:url])
+          new_env[:google_apis_crossed_origin] = true if crossed_origin
+
+          convert_to_get = convert_to_get_on_redirect?(original_method, response.status)
+          body_dropped = !request_body.nil? && new_env[:body].nil?
+          strip_entity_headers = convert_to_get || body_dropped
+          if strip_entity_headers
+            new_env[:method] = :get if convert_to_get
+            new_env[:body] = nil
+            new_env[:request_body] = nil
+          end
+
+          strip_auth = crossed_origin && (@options.nil? || @options.fetch(:clear_authorization_header, true))
+          clean_redirect_headers!(
+            new_env,
+            strip_entity_headers: strip_entity_headers,
+            strip_auth: strip_auth
+          )
+
           new_env
         end
 
+        def clear_authorization_header(env, _from_url, _to_url)
+          env
+        end
+
         def allowed_redirect_target?(env, response)
-          !resolve_redirect_target(env[:url], response['location']).nil?
+          from_url = env[:url]
+          target_url = resolve_redirect_target(from_url, response['location'])
+          return false unless target_url
+
+          cross_origin = crossed_origin?(env) || !same_origin?(from_url, target_url)
+          return false if cross_origin && (@options.nil? || @options[:allow_cross_origin] != true)
+
+          allowed_redirect_method?(
+            env[:method],
+            response.status,
+            cross_origin,
+            extract_request_body(env)
+          )
+        end
+
+        def allowed_redirect_method?(method, status, cross_origin, request_body)
+          if cross_origin
+            return CROSS_ORIGIN_ALLOWED_METHODS.include?(method) && !non_empty_body?(request_body)
+          end
+
+          case status
+          when 303
+            true
+          when 301, 302
+            LEGACY_REDIRECT_ALLOWED_METHODS.include?(method)
+          when 307
+            true
+          else
+            false
+          end
+        end
+
+        def convert_to_get_on_redirect?(method, status)
+          return false if CROSS_ORIGIN_ALLOWED_METHODS.include?(method)
+
+          status == 303 || ((status == 301 || status == 302) && method == :post)
+        end
+
+        def clean_redirect_headers!(env, strip_entity_headers:, strip_auth:)
+          headers = env[:request_headers]
+          return unless headers
+
+          duped = nil
+          headers.keys.each do |name|
+            downcased = name.to_s.downcase
+            remove = CONDITIONAL_HEADERS.include?(downcased) ||
+                     (strip_entity_headers && ENTITY_FRAMING_HEADERS.include?(downcased)) ||
+                     (strip_auth && downcased == 'authorization')
+            next unless remove
+
+            duped ||= (env[:request_headers] = headers.dup)
+            duped.delete(name)
+          end
+        end
+
+        def crossed_origin?(env)
+          env[:google_apis_crossed_origin] == true
+        end
+
+        def extract_request_body(env)
+          return env.request_body if env.respond_to?(:request_body)
+
+          env.key?(:request_body) ? env[:request_body] : env[:body]
+        end
+
+        def non_empty_body?(body)
+          !(body.nil? || (body.is_a?(String) && body.empty?))
+        end
+
+        def same_origin?(from, to)
+          return false unless from && to && from.scheme && to.scheme && from.host && to.host
+          return false unless from.scheme.casecmp?(to.scheme)
+
+          from_port = normalized_port(from)
+          to_port = normalized_port(to)
+          return false unless from_port&.positive? && to_port&.positive? && from_port == to_port
+
+          from_host = canonical_host(from)
+          to_host = canonical_host(to)
+          !from_host.nil? && !to_host.nil? && from_host == to_host
+        rescue Addressable::URI::InvalidURIError,
+               Addressable::IDNA::InvalidLabel,
+               Addressable::IDNA::PunycodeBadInput,
+               Addressable::IDNA::PunycodeBigOutput,
+               Addressable::IDNA::PunycodeOverflow,
+               ArgumentError,
+               EncodingError
+          false
+        end
+
+        def canonical_host(uri)
+          host = if uri.respond_to?(:normalized_host)
+                   uri.normalized_host
+                 else
+                   Addressable::URI.new(host: uri.host).normalized_host
+                 end
+          host&.downcase
+        end
+
+        def normalized_port(uri)
+          port = uri.respond_to?(:inferred_port) ? uri.inferred_port : uri.port
+          return port if port
+          return 80 if uri.scheme&.casecmp?('http')
+          return 443 if uri.scheme&.casecmp?('https')
+
+          nil
         end
 
         def resolve_redirect_target(from_url, location)
