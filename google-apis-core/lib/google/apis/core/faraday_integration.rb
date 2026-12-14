@@ -22,8 +22,9 @@ module Google
     module Core
       # Customized version of the FollowRedirects middleware that does not
       # trigger on 308 (resumable uploads), validates redirect target URLs,
-      # enforces RFC 9110 method and body rules, and restricts cross-origin
-      # redirects unless `allow_cross_origin: true` is passed.
+      # enforces RFC 9110 method and body rules, strips sensitive headers
+      # cross-origin, and restricts cross-origin redirects unless
+      # `allow_cross_origin: true` is passed.
       #
       # @example Allowing cross-origin bodyless GET/HEAD redirects
       #   faraday.response :follow_redirects_google_apis_core,
@@ -58,6 +59,34 @@ module Google
         ].freeze
         private_constant :CONDITIONAL_HEADERS
 
+        CROSS_ORIGIN_STRIPPED_HEADERS = %w[
+          authorization
+          proxy-authorization
+          cookie
+          cookie2
+          host
+          referer
+          x-http-method-override
+          metadata-flavor
+          x-google-metadata-request
+          x-serverless-authorization
+          x-goog-api-key
+          x-goog-user-project
+          x-goog-request-params
+          x-goog-iap-jwt-assertion
+          x-goog-cloud-target-resource
+        ].freeze
+        private_constant :CROSS_ORIGIN_STRIPPED_HEADERS
+
+        CROSS_ORIGIN_STRIPPED_HEADER_PREFIXES = %w[
+          if-
+          x-goog-iam-
+          x-goog-encryption-
+          x-goog-copy-source-encryption-
+          x-aws-ec2-metadata-token
+        ].freeze
+        private_constant :CROSS_ORIGIN_STRIPPED_HEADER_PREFIXES
+
         def follow_redirect?(env, response)
           super && response.status != 308 && allowed_redirect_target?(env, response)
         end
@@ -85,11 +114,10 @@ module Google
             new_env[:request_body] = nil
           end
 
-          strip_auth = crossed_origin && (@options.nil? || @options.fetch(:clear_authorization_header, true))
           clean_redirect_headers!(
             new_env,
             strip_entity_headers: strip_entity_headers,
-            strip_auth: strip_auth
+            cross_origin: crossed_origin
           )
 
           new_env
@@ -138,7 +166,7 @@ module Google
           status == 303 || ((status == 301 || status == 302) && method == :post)
         end
 
-        def clean_redirect_headers!(env, strip_entity_headers:, strip_auth:)
+        def clean_redirect_headers!(env, strip_entity_headers:, cross_origin:)
           headers = env[:request_headers]
           return unless headers
 
@@ -147,12 +175,17 @@ module Google
             downcased = name.to_s.downcase
             remove = CONDITIONAL_HEADERS.include?(downcased) ||
                      (strip_entity_headers && ENTITY_FRAMING_HEADERS.include?(downcased)) ||
-                     (strip_auth && downcased == 'authorization')
+                     (cross_origin && sensitive_cross_origin_header?(downcased))
             next unless remove
 
             duped ||= (env[:request_headers] = headers.dup)
             duped.delete(name)
           end
+        end
+
+        def sensitive_cross_origin_header?(downcased_name)
+          CROSS_ORIGIN_STRIPPED_HEADERS.include?(downcased_name) ||
+            CROSS_ORIGIN_STRIPPED_HEADER_PREFIXES.any? { |prefix| downcased_name.start_with?(prefix) }
         end
 
         def crossed_origin?(env)
